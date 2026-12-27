@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <stdexcept>
 #include <iostream>
+#include <memory_buffer.hpp>
+
 namespace blink_frb {
 std::size_t inject(Visibilities& vis, const Catalogue& catalogue,
                    double ra, double dec, const MemoryBuffer<float>& u,
@@ -28,33 +30,48 @@ std::size_t inject(Visibilities& vis, const Catalogue& catalogue,
        std::vector<double>(frequencies.data(),frequencies.data()+vis.nFrequencies)};
     const auto plan=make_plan(catalogue,g);
     if(plan.empty()) return 0;
-    // DEVICE data stays on the device. Transfer only active [time,channel] slices.
-    // Synchronous transfers also order this work after GPU phase corrections.
-    std::vector<std::complex<float>> staging;
     const bool device=vis.on_gpu();
-    if(device) {
-        #ifdef __GPU__
-        gpuDeviceSynchronize();
-        staging.resize(4*nb);
-        #else
-        throw std::runtime_error("FRB injection: device data in CPU-only compilation");
-        #endif
-    }
+    if(!device) vis.to_gpu();
+    vis.to_gpu();
+    MemoryBuffer<float> u_gpu {u};
+    MemoryBuffer<float> v_gpu {v};
+    MemoryBuffer<float> w_gpu {w};
+    MemoryBuffer<int> flags_gpu {flags.size()};
+    for(size_t i {0}; i < flags.size(); i++) flags_gpu[i] = flags[i];
+    u_gpu.to_gpu();
+    v_gpu.to_gpu();
+    w_gpu.to_gpu();
+    flags_gpu.to_gpu();
+    MemoryBuffer<size_t> cells_gpu {plan.size() * 2};
+    size_t total_contributions {0u};
+    int counter {0};
     for(const auto& [cell, contributions]:plan) {
-        const auto t=cell/vis.nFrequencies, f=cell%vis.nFrequencies;
-        auto* ptr=vis.at(static_cast<unsigned>(t),static_cast<unsigned>(f),0u);
-        auto* host=ptr;
-        #ifdef __GPU__
-        if(device) {
-            gpuMemcpy(staging.data(),ptr,staging.size()*sizeof(staging[0]),gpuMemcpyDeviceToHost);
-            host=staging.data();
-        }
-        #endif
-        add_slice(host,nb,u.data(),v.data(),w.data(),flags.data(),g.frequencies_hz[f],contributions);
-        #ifdef __GPU__
-        if(device) gpuMemcpy(ptr,staging.data(),staging.size()*sizeof(staging[0]),gpuMemcpyHostToDevice);
-        #endif
+        cells_gpu[2 * counter] = cell;
+        cells_gpu[2 * counter + 1] = total_contributions + contributions.size();
+        total_contributions += contributions.size();
+        ++counter;
     }
+    counter = 0;
+    MemoryBuffer<Contribution> all_contributions_gpu {total_contributions};
+    for(const auto& [cell, contributions]:plan) {
+        if(counter == 0)
+            std::memcpy(all_contributions_gpu.data(), contributions.data(), contributions.size() * sizeof(Contribution));
+        else {
+            std::memcpy(all_contributions_gpu.data() + cells_gpu[2 * (counter - 1) + 1], contributions.data(), contributions.size() * sizeof(Contribution));
+        }
+        ++counter;
+    }
+    cells_gpu.to_gpu();
+    all_contributions_gpu.to_gpu();
+    MemoryBuffer<double> frequencies_hz_gpu {g.frequencies_hz.size()};
+    std::memcpy(frequencies_hz_gpu.data(), g.frequencies_hz.data(), sizeof(double) * g.frequencies_hz.size());
+    frequencies_hz_gpu.to_gpu();
+    //add_slice(ptr,nb,u.data(),v.data(),w.data(),flags.data(),g.frequencies_hz[f],contributions);
+    add_slice_gpu<<<220, 128>>>(vis.data(), vis.nFrequencies, cells_gpu.data(), counter,
+        nb, u_gpu.data(), v_gpu.data(), w_gpu.data(), flags_gpu.data(), frequencies_hz_gpu.data(), all_contributions_gpu.data(), total_contributions);
+    // gpuDeviceSynchronize();
+    if(!device) vis.to_cpu();
+    //if(device) vis.to_gpu();
     std::clog << "FRB injection: obs=" << info.id << " start_unix=" << info.startTime
               << " coarse_channel=" << info.coarseChannel << " active_cells=" << plan.size() << '\n';
     return plan.size();

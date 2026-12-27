@@ -537,9 +537,13 @@ void CPacerImager::grid(Visibilities& xcorr){
     // virtual function calls gridding and imaging in GPU/HIP version it is
     // overwritten and both gridding and imaging are performed on GPU memory :
     if (!frb_catalogue.empty()) {
+        auto tstart = std::chrono::steady_clock::now();
         blink_frb::inject(xcorr, frb_catalogue, m_MetaData.raHrs * 15.0,
                           m_MetaData.decDegs, u_cpu, v_cpu, w_cpu,
                           frequencies, m_FlaggedBaselines);
+                          auto tstop = std::chrono::steady_clock::now();
+        auto duration = std::chrono::duration_cast<std::chrono::seconds>(tstop - tstart).count();
+        std::cout << "Injection took " << duration << "s" << std::endl;
     }
     gridding(xcorr);
 }

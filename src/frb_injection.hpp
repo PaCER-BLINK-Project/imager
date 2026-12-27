@@ -46,4 +46,8 @@ void add_slice(std::complex<float>* slice, std::size_t nb,
                const float* u, const float* v, const float* w,
                const int* flags, double frequency_hz,
                const std::vector<Contribution>& contributions);
+
+__global__
+void add_slice_gpu(std::complex<float>* vis, int n_frequencies, size_t* cells, int n_cells, std::size_t nb, const float* u, const float* v, const float* w,
+               const int* flags,double* frequencies_hz, const Contribution* contributions, size_t n_contributions_total);
 } // namespace blink_frb

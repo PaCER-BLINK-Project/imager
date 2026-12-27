@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <vector>
+#include <gpu_macros.hpp>
 
 namespace frbsim {
 constexpr double c_m_s = 299792458.0;
@@ -132,10 +133,20 @@ struct Source {
     }
 };
 
+
 inline Cx phase_term(const UVW& uvw_m, const LMN& lmn, double frequency_hz) {
     const double path = uvw_m[0]*lmn[0]+uvw_m[1]*lmn[1]+uvw_m[2]*(lmn[2]-1.0);
     const double angle = 2.0*pi*path*(frequency_hz/c_m_s);
     return std::exp(Cx(0.0,angle)); // Python uses positive +2j exponent
+}
+
+__device__
+inline Cx phase_term_gpu(const double *uvw_m, const double *lmn, double frequency_hz) {
+    const double path = uvw_m[0]*lmn[0]+uvw_m[1]*lmn[1]+uvw_m[2]*(lmn[2]-1.0);
+    const double angle = 2.0*pi*path*(frequency_hz/c_m_s);
+    double s, c;
+    sincos(angle, &s, &c);
+    return {c, s};
 }
 
 // CASA-like rows: times.size() == uvw_m.size(). Output [row,chan,pol].
